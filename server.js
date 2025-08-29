@@ -2,11 +2,23 @@ import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 import { z } from "zod";
+import swaggerUi from "swagger-ui-express";
+import YAML from "yamljs";
 
 dotenv.config();
 const app = express();
+
+// --- middleware ---
 app.use(cors());
 app.use(express.json({ limit: "256kb", strict: true }));
+
+// --- swagger (/docs) ---
+try {
+  const swaggerDoc = YAML.load("./openapi.yaml");
+  app.use("/docs", swaggerUi.serve, swaggerUi.setup(swaggerDoc));
+} catch {
+  // If openapi.yaml isn't present locally, just skip docs
+}
 
 // ---- validation schema ----
 const reqSchema = z.object({
@@ -26,7 +38,14 @@ const toAlternatingCaps = (chars) => {
 
 // ---- routes ----
 app.get("/", (_req, res) => {
-  res.json({ ok: true, msg: "Use POST /bfhl" });
+  res.json({
+    ok: true,
+    routes: {
+      bfhl: { method: "POST", path: "/bfhl" },
+      health: { method: "GET", path: "/healthz" },
+      docs: { method: "GET", path: "/docs" }
+    }
+  });
 });
 
 app.get("/healthz", (_req, res) => res.status(200).send("ok"));
@@ -53,26 +72,29 @@ app.post("/bfhl", (req, res) => {
   const special_characters = [];
   let sumBig = 0n;
 
-  // collect all alphabetic characters from entire input
+  // collect *all* alphabetic characters across tokens (for concat_string)
   const alphaCharsAll = [];
 
   for (const item of data) {
     const s = String(item);
 
-    // for concat_string, take all alphabetic characters (even inside mixed tokens)
+    // For concat_string, include alpha chars even from mixed tokens
     alphaCharsAll.push(...extractAlphaChars(s));
 
     if (isNumericString(s)) {
       const lastDigit = Math.abs(parseInt(s[s.length - 1], 10));
       (lastDigit % 2 === 0 ? even_numbers : odd_numbers).push(s);
-      try { sumBig += BigInt(s); } catch {}
+      try { sumBig += BigInt(s); } catch { /* ignore invalid BigInt */ }
     } else if (isAlphaString(s)) {
       alphabets.push(s.toUpperCase());
     } else {
       if (isAllSpecial(s)) {
-        special_characters.push(s);               // keep token as-is if it’s purely special
+        // keep pure special token as-is (e.g., "$", "@#", etc.)
+        special_characters.push(s);
       } else {
-        special_characters.push(...extractSpecialChars(s)); // pull just special chars from mixed
+        // from mixed tokens, only take the special chars
+        const specials = extractSpecialChars(s);
+        if (specials.length) special_characters.push(...specials);
       }
     }
   }
@@ -93,6 +115,12 @@ app.post("/bfhl", (req, res) => {
   });
 });
 
-// ---- start ----
+// --- error fallback (graceful) ---
+app.use((err, _req, res, _next) => {
+  console.error(err);
+  res.status(500).json({ is_success: false, error: "Internal Server Error" });
+});
+
+// --- start ---
 const port = process.env.PORT || 3000;
 app.listen(port, () => console.log(`bfhl api listening on :${port}`));
